@@ -5,6 +5,14 @@ import cytoscape, {
   type ElementDefinition,
 } from "cytoscape";
 
+import {
+  ImageDown,
+  LoaderCircle,
+  Maximize,
+  Minus,
+  Plus,
+} from "lucide-react";
+
 import type {
   NetworkNode,
   NetworkEdge,
@@ -21,6 +29,13 @@ import type {
   FocusRequest,
 } from "../types/ui";
 
+import {
+  MAP_COLORS as C,
+  SECTOR_COLORS,
+  buildSectorColors,
+  plural,
+} from "../lib/palette";
+
 interface NetworkGraphProps {
   network: NetworkResponse;
   analysis: AnalysisResponse;
@@ -28,23 +43,104 @@ interface NetworkGraphProps {
   highlightedPipe: PipeReference | null;
   selectedSector: number | null;
   focusRequest: FocusRequest | null;
+  selectedNodeId: number | null;
+  selectedEdgeIndex: number | null;
   onNodeSelect: (node: NetworkNode | null) => void;
   onEdgeSelect: (edge: NetworkEdge | null) => void;
 }
 
-const SECTOR_COLORS = [
-  "#3b82f6",
-  "#10b981",
-  "#f59e0b",
-  "#8b5cf6",
-  "#ec4899",
-  "#06b6d4",
-  "#f97316",
-  "#84cc16",
-];
+const FONT = "IBM Plex Sans, system-ui, sans-serif";
+const MONO = "IBM Plex Mono, ui-monospace, monospace";
 
 function getPairKey(u: number, v: number): string {
   return `${Math.min(u, v)}-${Math.max(u, v)}`;
+}
+
+/** Paso "redondo" (1, 2 o 5 × 10ⁿ) menor o igual a value. */
+function niceStep(value: number): number {
+  const power = 10 ** Math.floor(Math.log10(value));
+  const fraction = value / power;
+
+  return (fraction >= 5 ? 5 : fraction >= 2 ? 2 : 1) * power;
+}
+
+const scaleFormat = new Intl.NumberFormat("es-MX", {
+  maximumFractionDigits: 3,
+});
+
+/** Ancho que ocupan las tarjetas flotantes de la derecha. */
+const RIGHT_OVERLAY = 284;
+
+/**
+ * Ajusta la vista a los elementos dejando libre la franja derecha
+ * donde flotan la simbología y la ficha (como hace un mapa web con
+ * sus paneles). En pantallas angostas usa un margen uniforme.
+ */
+function fitView(
+  cy: Core,
+  eles: ReturnType<Core["elements"]>,
+  padding: number,
+  duration = 350,
+) {
+  if (eles.empty()) return;
+
+  const bb = eles.boundingBox();
+  const width = cy.width();
+  const height = cy.height();
+
+  // Altura real de las tarjetas flotantes (simbología, ficha).
+  const overlay = cy
+    .container()
+    ?.closest(".map-area")
+    ?.querySelector(".map-overlay-right");
+
+  const overlayBottom = overlay
+    ? overlay.getBoundingClientRect().height + 12
+    : 0;
+
+  // Dos formas de esquivar las tarjetas: dejar libre la franja
+  // derecha o dejar libre la parte superior. Se usa la que
+  // permita mayor acercamiento.
+  const options =
+    width > 760
+      ? [
+          { top: padding, right: padding + RIGHT_OVERLAY },
+          { top: Math.max(padding, overlayBottom + 16), right: padding },
+        ]
+      : [{ top: padding, right: padding }];
+
+  let best = { zoom: 0, top: padding, availW: 0, availH: 0 };
+
+  for (const option of options) {
+    const availW = Math.max(width - padding - option.right, 40);
+    const availH = Math.max(height - option.top - padding, 40);
+
+    const zoom = Math.min(
+      availW / Math.max(bb.w, 1),
+      availH / Math.max(bb.h, 1),
+    );
+
+    if (zoom > best.zoom) {
+      best = { zoom, top: option.top, availW, availH };
+    }
+  }
+
+  const zoom = Math.min(
+    Math.max(best.zoom, cy.minZoom()),
+    // No acercar de más cuando se ajusta a uno o dos nodos.
+    Math.min(cy.maxZoom(), 2.2),
+  );
+
+  const pan = {
+    x: padding + (best.availW - bb.w * zoom) / 2 - bb.x1 * zoom,
+    y: best.top + (best.availH - bb.h * zoom) / 2 - bb.y1 * zoom,
+  };
+
+  if (duration > 0) {
+    cy.animate({ zoom, pan, duration });
+  } else {
+    cy.viewport({ zoom, pan });
+  }
 }
 
 export default function NetworkGraph({
@@ -54,11 +150,20 @@ export default function NetworkGraph({
   highlightedPipe,
   selectedSector,
   focusRequest,
+  selectedNodeId,
+  selectedEdgeIndex,
   onNodeSelect,
   onEdgeSelect,
 }: NetworkGraphProps) {
+  const canvasRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
+
+  const coordsRef = useRef<HTMLSpanElement>(null);
+  const zoomRef = useRef<HTMLSpanElement>(null);
+  const scaleLabelRef = useRef<HTMLSpanElement>(null);
+  const scaleLineRef = useRef<HTMLSpanElement>(null);
+
   const [exportingPng, setExportingPng] = useState(false);
   const [pngError, setPngError] = useState<string | null>(null);
 
@@ -67,22 +172,30 @@ export default function NetworkGraph({
   // ------------------------------------------------
 
   useEffect(() => {
-    if (!containerRef.current) return;
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
 
-    const sources = Object.keys(
+    if (!container || !canvas) return;
+
+    const sectorColors = buildSectorColors(
       analysis.sectorization.sectors,
-    )
-      .map(Number)
-      .sort((a, b) => a - b);
+    );
 
-    const sectorColors = new Map<number, string>();
+    // Las coordenadas de las instancias abarcan miles de unidades,
+    // lo que deja los nodos diminutos al ajustar la vista. Se dibuja
+    // la red en un espacio normalizado (factor k) y todo lo que se
+    // muestra al usuario (cursor, escala) se convierte de vuelta a
+    // las unidades originales.
+    const xs = network.nodes.map((node) => node.x);
+    const ys = network.nodes.map((node) => node.y);
 
-    sources.forEach((source, index) => {
-      sectorColors.set(
-        source,
-        SECTOR_COLORS[index % SECTOR_COLORS.length],
-      );
-    });
+    const extent = Math.max(
+      Math.max(...xs) - Math.min(...xs),
+      Math.max(...ys) - Math.min(...ys),
+    ) || 1;
+
+    const k =
+      Math.max(900, Math.sqrt(network.nodes.length) * 90) / extent;
 
     const nodes: ElementDefinition[] =
       network.nodes.map((node) => {
@@ -104,11 +217,11 @@ export default function NetworkGraph({
             label: String(node.id),
             sector: source,
             sectorColor:
-              sectorColors.get(source) ?? "#64748b",
+              sectorColors.get(source) ?? C.node,
           },
           position: {
-            x: node.x,
-            y: node.y,
+            x: node.x * k,
+            y: node.y * k,
           },
           classes: classes.join(" "),
         };
@@ -123,158 +236,173 @@ export default function NetworkGraph({
           target: String(edge.target),
           length: edge.length,
           capacity: edge.capacity,
+          edgeColor: C.pipe,
         },
       }));
 
     const cy = cytoscape({
-      container: containerRef.current,
+      container,
       elements: [...nodes, ...edges],
 
       layout: {
         name: "preset",
         fit: true,
-        padding: 45,
+        padding: 56,
       },
 
-      minZoom: 0.05,
-      maxZoom: 5,
+      minZoom: 0.02,
+      maxZoom: 6,
       wheelSensitivity: 0.2,
+      boxSelectionEnabled: false,
 
       style: [
+        // --- Nodos -------------------------------------------
         {
           selector: "node",
           style: {
             label: "data(label)",
-            width: 27,
-            height: 27,
-            "background-color": "#64748b",
-            color: "#ffffff",
-            "font-size": 10,
-            "font-weight": "bold",
+            width: 24,
+            height: 24,
+            "background-color": C.node,
+            color: C.white,
+            "font-family": FONT,
+            "font-size": 9,
+            "font-weight": 600,
             "text-valign": "center",
             "text-halign": "center",
-            "border-width": 1,
-            "border-color": "#ffffff",
+            "border-width": 1.5,
+            "border-color": C.white,
           },
         },
         {
           selector: "node.office-node",
           style: {
             shape: "diamond",
-            "background-color": "#f59e0b",
-            width: 34,
-            height: 34,
+            "background-color": C.office,
+            width: 32,
+            height: 32,
           },
         },
         {
           selector: "node.new-node",
           style: {
             shape: "triangle",
-            "background-color": "#8b5cf6",
-            width: 31,
-            height: 31,
+            "background-color": C.newNode,
+            width: 30,
+            height: 30,
           },
         },
         {
           selector: "node.source-node",
           style: {
             shape: "round-rectangle",
-            "background-color": "#ef4444",
-            width: 36,
-            height: 36,
-            "border-width": 3,
+            "background-color": C.source,
+            width: 32,
+            height: 32,
+            "border-width": 2,
           },
         },
         {
           selector: "node.sector-highlight",
           style: {
             "background-color": "data(sectorColor)",
-            "border-width": 2,
-            "border-color": "#e2e8f0",
+          },
+        },
+        {
+          selector: "node.source-node.sector-highlight",
+          style: {
+            "border-width": 3,
+            "border-color": C.ink,
           },
         },
         {
           selector: "node.sector-muted",
           style: {
-            opacity: 0.16,
+            opacity: 0.18,
           },
         },
         {
           selector: "node.freshness-target",
           style: {
             shape: "star",
-            "background-color": "#fbbf24",
+            "background-color": C.highlight,
+            color: C.ink,
             width: 40,
             height: 40,
-            "border-width": 3,
-            "border-color": "#ffffff",
+            "border-width": 1.5,
+            "border-color": C.ink,
           },
         },
         {
           selector: "node.sampling-node",
           style: {
-            "border-width": 4,
-            "border-color": "#10b981",
+            "border-width": 3.5,
+            "border-color": C.route,
           },
         },
         {
           selector: "node.flow-endpoint",
           style: {
-            "border-width": 4,
-            "border-color": "#fbbf24",
+            "border-width": 3.5,
+            "border-color": C.highlight,
           },
         },
         {
           selector: "node.office-proposed",
           style: {
-            "border-width": 5,
-            "border-color": "#38bdf8",
+            "border-width": 4.5,
+            "border-color": C.water,
           },
         },
         {
           selector: "node.office-best",
           style: {
-            "border-width": 6,
-            "border-color": "#10b981",
+            "border-width": 5,
+            "border-color": C.route,
           },
         },
         {
           selector: "node:selected",
           style: {
-            "border-color": "#ffffff",
-            "border-width": 6,
+            "underlay-color": C.water,
+            "underlay-opacity": 0.22,
+            "underlay-padding": 8,
+            "underlay-shape": "ellipse",
+            "border-color": C.ink,
+            "border-width": 2.5,
           },
         },
+
+        // --- Tuberías ----------------------------------------
         {
           selector: "edge",
           style: {
-            width: 1.5,
-            "line-color": "#475569",
+            width: 2,
+            "line-color": C.pipe,
+            "line-cap": "round",
             "curve-style": "bezier",
-            opacity: 0.7,
           },
         },
         {
           selector: "edge.sector-edge",
           style: {
-            width: 2.5,
+            width: 2.75,
             "line-color": "data(edgeColor)",
-            opacity: 0.9,
           },
         },
         {
           selector: "edge.closed-pipe",
           style: {
             width: 2.5,
-            "line-color": "#ef4444",
+            "line-color": C.closed,
             "line-style": "dashed",
-            opacity: 1,
+            "line-dash-pattern": [6, 4],
           },
         },
         {
           selector: "edge.edge-muted",
           style: {
-            opacity: 0.07,
+            opacity: 0.1,
           },
         },
         {
@@ -284,14 +412,15 @@ export default function NetworkGraph({
             "line-color": "data(flowColor)",
             "target-arrow-color": "data(flowColor)",
             "source-arrow-color": "data(flowColor)",
-            "line-cap": "round",
-            opacity: 1,
+            "arrow-scale": 0.9,
             label: "data(flowLabel)",
+            "font-family": MONO,
             "font-size": 8,
-            color: "#ffffff",
-            "text-background-color": "#0b1120",
-            "text-background-opacity": 0.85,
+            color: C.ink,
+            "text-background-color": C.white,
+            "text-background-opacity": 0.92,
             "text-background-padding": "2px",
+            "text-background-shape": "roundrectangle",
           },
         },
         {
@@ -309,25 +438,26 @@ export default function NetworkGraph({
         {
           selector: "edge.flow-idle",
           style: {
-            "line-color": "#334155",
-            opacity: 0.3,
+            "line-color": C.pipeIdle,
           },
         },
         {
           selector: "edge.sampling-edge",
           style: {
             width: 4,
-            "line-color": "#10b981",
-            "target-arrow-color": "#10b981",
-            "source-arrow-color": "#10b981",
+            "line-color": C.route,
+            "target-arrow-color": C.route,
+            "source-arrow-color": C.route,
+            "arrow-scale": 0.9,
             label: "data(routeLabel)",
-            color: "#a7f3d0",
-            "font-size": 9,
-            "font-weight": "bold",
-            "text-background-color": "#0b1120",
-            "text-background-opacity": 0.9,
-            "text-background-padding": "3px",
-            opacity: 1,
+            "font-family": MONO,
+            "font-size": 8.5,
+            "font-weight": 500,
+            color: C.route,
+            "text-background-color": C.white,
+            "text-background-opacity": 0.95,
+            "text-background-padding": "2px",
+            "text-background-shape": "roundrectangle",
           },
         },
         {
@@ -343,24 +473,24 @@ export default function NetworkGraph({
           },
         },
         {
+          selector: "edge:selected",
+          style: {
+            "line-color": C.ink,
+            width: 4,
+          },
+        },
+        {
           selector: "edge.table-selected-pipe",
           style: {
-            width: 9,
-            "line-color": "#facc15",
-            "target-arrow-color": "#facc15",
-            "source-arrow-color": "#facc15",
+            width: 7,
+            "line-color": C.ink,
+            "line-style": "solid",
+            "target-arrow-color": C.ink,
+            "source-arrow-color": C.ink,
             "target-arrow-shape": "triangle",
             "source-arrow-shape": "triangle",
             opacity: 1,
             "z-index": 999,
-          },
-        },
-        {
-          selector: "edge:selected",
-          style: {
-            "line-color": "#ffffff",
-            width: 5,
-            opacity: 1,
           },
         },
       ],
@@ -368,7 +498,99 @@ export default function NetworkGraph({
 
     cyRef.current = cy;
 
-    // Selección de nodos.
+    // --- Cuadrícula, escala y zoom --------------------------
+
+    let frame = 0;
+
+    const updateViewport = () => {
+      frame = 0;
+
+      const zoom = cy.zoom();
+      const pan = cy.pan();
+
+      // Píxeles en pantalla por unidad original de la instancia.
+      const pxPerUnit = zoom * k;
+      const step = niceStep(100 / pxPerUnit);
+      const major = step * pxPerUnit;
+
+      canvas.style.setProperty("--grid-major-size", `${major}px`);
+      canvas.style.setProperty("--grid-minor-size", `${major / 5}px`);
+      canvas.style.setProperty("--grid-x", `${pan.x}px`);
+      canvas.style.setProperty("--grid-y", `${pan.y}px`);
+
+      if (scaleLineRef.current) {
+        scaleLineRef.current.style.width = `${major}px`;
+      }
+
+      if (scaleLabelRef.current) {
+        scaleLabelRef.current.textContent =
+          `${scaleFormat.format(step)} u`;
+      }
+
+      if (zoomRef.current) {
+        zoomRef.current.textContent = `${zoom.toFixed(2)}×`;
+      }
+    };
+
+    const scheduleViewport = () => {
+      if (!frame) {
+        frame = window.requestAnimationFrame(updateViewport);
+      }
+    };
+
+    fitView(cy, cy.elements(), 56, 0);
+    updateViewport();
+    cy.on("viewport", scheduleViewport);
+
+    // --- Coordenadas del cursor ------------------------------
+
+    cy.on("mousemove", (event) => {
+      if (!coordsRef.current) return;
+
+      const x = event.position.x / k;
+      const y = event.position.y / k;
+
+      coordsRef.current.textContent =
+        `x ${x.toFixed(1)}   y ${y.toFixed(1)}`;
+    });
+
+    const clearCoords = () => {
+      if (coordsRef.current) {
+        coordsRef.current.textContent = "x —   y —";
+      }
+    };
+
+    container.addEventListener("mouseleave", clearCoords);
+
+    // --- Redimensionar con el panel lateral ------------------
+
+    // Al abrir o cerrar el panel se conserva el centro de la vista.
+    const observer = new ResizeObserver(() => {
+      const oldW = cy.width();
+      const oldH = cy.height();
+
+      cy.resize();
+
+      const dw = cy.width() - oldW;
+      const dh = cy.height() - oldH;
+
+      if (dw !== 0 || dh !== 0) {
+        const pan = cy.pan();
+        cy.pan({ x: pan.x + dw / 2, y: pan.y + dh / 2 });
+      }
+
+      scheduleViewport();
+    });
+
+    observer.observe(container);
+
+    // Volver a dibujar las etiquetas cuando cargue la fuente.
+    void document.fonts?.ready.then(() => {
+      if (!cy.destroyed()) cy.style().update();
+    });
+
+    // --- Selección -------------------------------------------
+
     cy.on("tap", "node", (event) => {
       const id = Number(event.target.id());
 
@@ -380,7 +602,6 @@ export default function NetworkGraph({
       onNodeSelect(selected ?? null);
     });
 
-    // Selección de tuberías.
     cy.on("tap", "edge", (event) => {
       const index = Number(event.target.data("index"));
 
@@ -390,7 +611,6 @@ export default function NetworkGraph({
       onEdgeSelect(selected ?? null);
     });
 
-    // Limpiar al pulsar el fondo.
     cy.on("tap", (event) => {
       if (event.target === cy) {
         onNodeSelect(null);
@@ -399,6 +619,9 @@ export default function NetworkGraph({
     });
 
     return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      observer.disconnect();
+      container.removeEventListener("mouseleave", clearCoords);
       cy.destroy();
       cyRef.current = null;
     };
@@ -418,11 +641,11 @@ export default function NetworkGraph({
 
     if (!cy) return;
 
-    const sources = Object.keys(
-    analysis.sectorization.sectors,
-    )
-    .map(Number)
-    .sort((a, b) => a - b);
+    const sectorColors = buildSectorColors(
+      analysis.sectorization.sectors,
+    );
+
+    const sources = [...sectorColors.keys()];
 
     cy.batch(() => {
       cy.nodes().removeClass(
@@ -454,7 +677,7 @@ export default function NetworkGraph({
 
       // Modo de sectorización.
       if (visualizationMode === "sectors") {
-        for (const edge of network.edges) {
+        network.edges.forEach((edge, index) => {
           const sourceSector = Number(
             analysis.sectorization.node_sources[
               String(edge.source)
@@ -467,16 +690,18 @@ export default function NetworkGraph({
             ],
           );
 
-          const element = cy.getElementById(
-            `edge-${network.edges.indexOf(edge)}`,
-          );
+          const element = cy.getElementById(`edge-${index}`);
 
           if (sourceSector !== targetSector) {
             element.addClass("closed-pipe");
           } else {
+            element.data(
+              "edgeColor",
+              sectorColors.get(sourceSector) ?? C.pipe,
+            );
             element.addClass("sector-edge");
           }
-        }
+        });
 
         cy.nodes().addClass("sector-highlight");
       }
@@ -674,7 +899,25 @@ export default function NetworkGraph({
   ]);
 
   // ------------------------------------------------
-  // 3. RESALTAR UNA TUBERÍA
+  // 3. SINCRONIZAR LA SELECCIÓN
+  // ------------------------------------------------
+
+  useEffect(() => {
+    const cy = cyRef.current;
+
+    if (!cy) return;
+
+    cy.elements().unselect();
+
+    if (selectedNodeId !== null) {
+      cy.getElementById(String(selectedNodeId)).select();
+    } else if (selectedEdgeIndex !== null) {
+      cy.getElementById(`edge-${selectedEdgeIndex}`).select();
+    }
+  }, [selectedNodeId, selectedEdgeIndex, network]);
+
+  // ------------------------------------------------
+  // 4. RESALTAR UNA TUBERÍA
   // ------------------------------------------------
 
   useEffect(() => {
@@ -704,17 +947,11 @@ export default function NetworkGraph({
       matches.connectedNodes(),
     );
 
-    cy.animate({
-      fit: {
-        eles: elements,
-        padding: 140,
-      },
-      duration: 400,
-    });
+    fitView(cy, elements, 140, 400);
   }, [highlightedPipe, network, analysis, visualizationMode]);
 
   // ------------------------------------------------
-  // 4. ENFOCAR UN NODO
+  // 5. ENFOCAR UN NODO
   // ------------------------------------------------
 
   useEffect(() => {
@@ -740,7 +977,7 @@ export default function NetworkGraph({
   }, [focusRequest, network]);
 
   // ------------------------------------------------
-  // 5. ENFOCAR UN SECTOR
+  // 6. ENFOCAR UN SECTOR
   // ------------------------------------------------
 
   useEffect(() => {
@@ -749,14 +986,7 @@ export default function NetworkGraph({
     if (!cy || visualizationMode !== "sectors") return;
 
     if (selectedSector === null) {
-      cy.animate({
-        fit: {
-          eles: cy.elements(),
-          padding: 45,
-        },
-        duration: 350,
-      });
-
+      fitView(cy, cy.elements(), 56);
       return;
     }
 
@@ -769,42 +999,29 @@ export default function NetworkGraph({
 
     const elements = nodes.union(nodes.connectedEdges());
 
-    cy.animate({
-      fit: {
-        eles: elements,
-        padding: 100,
-      },
-      duration: 350,
-    });
+    fitView(cy, elements, 80);
   }, [selectedSector, visualizationMode, network]);
 
   // ------------------------------------------------
-  // 6. CONTROLES DE ZOOM
+  // 7. CONTROLES DEL MAPA
   // ------------------------------------------------
 
-  function zoomIn() {
+  function zoomBy(factor: number) {
     const cy = cyRef.current;
     if (!cy) return;
 
-    cy.zoom({
-      level: Math.min(cy.zoom() * 1.25, cy.maxZoom()),
-      renderedPosition: {
-        x: cy.width() / 2,
-        y: cy.height() / 2,
+    cy.animate({
+      zoom: {
+        level: Math.min(
+          Math.max(cy.zoom() * factor, cy.minZoom()),
+          cy.maxZoom(),
+        ),
+        renderedPosition: {
+          x: cy.width() / 2,
+          y: cy.height() / 2,
+        },
       },
-    });
-  }
-
-  function zoomOut() {
-    const cy = cyRef.current;
-    if (!cy) return;
-
-    cy.zoom({
-      level: Math.max(cy.zoom() / 1.25, cy.minZoom()),
-      renderedPosition: {
-        x: cy.width() / 2,
-        y: cy.height() / 2,
-      },
+      duration: 160,
     });
   }
 
@@ -812,112 +1029,148 @@ export default function NetworkGraph({
     const cy = cyRef.current;
     if (!cy) return;
 
-    cy.animate({
-      fit: {
-        eles: cy.elements(),
-        padding: 45,
-      },
-      duration: 350,
-    });
+    fitView(cy, cy.elements(), 56);
   }
 
   async function exportPng() {
-  const cy = cyRef.current;
+    const cy = cyRef.current;
 
-  if (!cy || exportingPng) return;
+    if (!cy || exportingPng) return;
 
-  setExportingPng(true);
-  setPngError(null);
+    setExportingPng(true);
+    setPngError(null);
 
-  try {
-    const blob = await cy.png({
-      output: "blob-promise",
-      full: false,
-      scale: 2,
-      bg: "#101b2d",
-    }) as Blob;
+    try {
+      const blob = await cy.png({
+        output: "blob-promise",
+        full: false,
+        scale: 2,
+        bg: C.paper,
+      }) as Blob;
 
-    const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(blob);
 
-    const anchor = document.createElement("a");
+      const anchor = document.createElement("a");
 
-    const etapa = network.expanded
-      ? "expandida"
-      : "original";
+      const etapa = network.expanded
+        ? "expandida"
+        : "original";
 
-    anchor.href = url;
-    anchor.download =
-      `AQUANET_${network.instance}_${etapa}_${visualizationMode}.png`;
+      anchor.href = url;
+      anchor.download =
+        `AQUANET_${network.instance}_${etapa}_${visualizationMode}.png`;
 
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
 
-    window.setTimeout(
-      () => URL.revokeObjectURL(url),
-      1000,
-    );
-  } catch (err) {
-    setPngError(
-      err instanceof Error
-        ? err.message
-        : "No se pudo generar la imagen.",
-    );
-  } finally {
-    setExportingPng(false);
+      window.setTimeout(
+        () => URL.revokeObjectURL(url),
+        1000,
+      );
+    } catch (err) {
+      setPngError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo generar la imagen.",
+      );
+    } finally {
+      setExportingPng(false);
+    }
   }
-}
+
+  const counts = network.counts;
 
   return (
-    <div className="graph-container">
-      <div className="graph-toolbar">
-        <button
-          type="button"
-          title="Acercar"
-          aria-label="Acercar"
-          onClick={zoomIn}
-        >
-          +
-        </button>
+    <div className="map">
+      <div ref={canvasRef} className="map-canvas">
+        <div
+          ref={containerRef}
+          className="cytoscape-graph"
+          aria-label={`Mapa de la red ${network.instance}`}
+          role="img"
+        />
 
-        <button
-          type="button"
-          title="Alejar"
-          aria-label="Alejar"
-          onClick={zoomOut}
-        >
-          −
-        </button>
-
-        <button
-          type="button"
-          title="Ajustar toda la red"
-          aria-label="Ajustar toda la red"
-          onClick={fitGraph}
-        >
-          Ajustar
-        </button>
-
-        <button
-            type="button"
-            title="Descargar visualización PNG"
-            onClick={() => void exportPng()}
-            disabled={exportingPng}
+        <div className="map-controls">
+          <div className="control-stack">
+            <button
+              type="button"
+              title="Acercar"
+              aria-label="Acercar"
+              onClick={() => zoomBy(1.3)}
             >
-            {exportingPng ? "..." : "PNG"}
+              <Plus size={17} strokeWidth={1.75} />
             </button>
+
+            <button
+              type="button"
+              title="Alejar"
+              aria-label="Alejar"
+              onClick={() => zoomBy(1 / 1.3)}
+            >
+              <Minus size={17} strokeWidth={1.75} />
+            </button>
+          </div>
+
+          <div className="control-stack">
+            <button
+              type="button"
+              title="Ver toda la red"
+              aria-label="Ver toda la red"
+              onClick={fitGraph}
+            >
+              <Maximize size={16} strokeWidth={1.75} />
+            </button>
+
+            <button
+              type="button"
+              title="Descargar la vista actual como PNG"
+              aria-label="Descargar la vista actual como PNG"
+              onClick={() => void exportPng()}
+              disabled={exportingPng}
+            >
+              {exportingPng ? (
+                <LoaderCircle size={16} strokeWidth={1.75} className="spin" />
+              ) : (
+                <ImageDown size={16} strokeWidth={1.75} />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {pngError && (
+          <div className="map-error" role="alert">
+            {pngError}
+          </div>
+        )}
       </div>
 
-      {pngError && (
-        <div className="graph-export-error" role="alert">
-            {pngError}
-        </div>
-        )}
+      <footer className="map-status">
+        <span className="status-strong">{network.instance}</span>
+        <span>{network.expanded ? "red expandida" : "red original"}</span>
 
-      <div
-        ref={containerRef}
-        className="cytoscape-graph"
-      />
+        <span className="status-sep" aria-hidden="true" />
+
+        <span className="status-counts">
+          {plural(counts.nodes, "nodo", "nodos")} ·{" "}
+          {plural(counts.edges, "tubería", "tuberías")} ·{" "}
+          {plural(counts.sources, "fuente", "fuentes")} ·{" "}
+          {plural(counts.offices, "oficina", "oficinas")}
+        </span>
+
+        <span className="status-spacer" />
+
+        <span ref={coordsRef} className="status-coords num">
+          x —   y —
+        </span>
+
+        <span ref={zoomRef} className="status-zoom num" title="Nivel de zoom" />
+
+        <span className="scale" title="Escala en unidades de la instancia">
+          <span ref={scaleLabelRef} className="num" />
+          <span ref={scaleLineRef} className="scale-line" />
+        </span>
+      </footer>
     </div>
   );
 }

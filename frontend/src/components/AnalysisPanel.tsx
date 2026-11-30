@@ -1,4 +1,18 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+
+import {
+  Building2,
+  ChartPie,
+  ChevronRight,
+  CircleCheck,
+  CircleX,
+  Crosshair,
+  Hourglass,
+  Route,
+  TriangleAlert,
+  Waves,
+  type LucideIcon,
+} from "lucide-react";
 
 import type {
   AnalysisResponse,
@@ -9,6 +23,12 @@ import type {
   AnalysisTab,
   PipeReference,
 } from "../types/ui";
+
+import {
+  buildSectorColors,
+  formatNumber,
+  plural,
+} from "../lib/palette";
 
 interface AnalysisPanelProps {
   data: AnalysisResponse;
@@ -21,19 +41,17 @@ interface AnalysisPanelProps {
   onFocusNode: (nodeId: number) => void;
 }
 
-const TABS: { id: AnalysisTab; label: string }[] = [
-  { id: "sectors", label: "Sectorización" },
-  { id: "freshness", label: "Frescura" },
-  { id: "flow", label: "Flujo máximo" },
-  { id: "sampling", label: "Muestreo" },
-  { id: "offices", label: "Oficinas" },
+const TABS: {
+  id: AnalysisTab;
+  label: string;
+  icon: LucideIcon;
+}[] = [
+  { id: "sectors", label: "Sectores", icon: ChartPie },
+  { id: "freshness", label: "Frescura", icon: Hourglass },
+  { id: "flow", label: "Flujo", icon: Waves },
+  { id: "sampling", label: "Muestreo", icon: Route },
+  { id: "offices", label: "Oficinas", icon: Building2 },
 ];
-
-function formatNumber(value: number): string {
-  return new Intl.NumberFormat("es-MX", {
-    maximumFractionDigits: 2,
-  }).format(value);
-}
 
 function samePipe(
   a: PipeReference | null,
@@ -48,6 +66,47 @@ function samePipe(
   );
 }
 
+function MethodNote({
+  method,
+  children,
+}: {
+  method: string;
+  children: ReactNode;
+}) {
+  return (
+    <p className="method-note">
+      <span className="method-tag">{method}</span>
+      {children}
+    </p>
+  );
+}
+
+function SectionTitle({
+  title,
+  aside,
+}: {
+  title: string;
+  aside?: ReactNode;
+}) {
+  return (
+    <div className="section-title">
+      <h3>{title}</h3>
+      {aside && <span>{aside}</span>}
+    </div>
+  );
+}
+
+function Check({ ok, label }: { ok: boolean; label: string }) {
+  const Icon = ok ? CircleCheck : CircleX;
+
+  return (
+    <li className={ok ? "is-ok" : "is-bad"}>
+      <Icon size={14} strokeWidth={2} aria-hidden="true" />
+      {label}
+    </li>
+  );
+}
+
 function FlowDetails({
   result,
   selectedPipe,
@@ -57,56 +116,59 @@ function FlowDetails({
   selectedPipe: PipeReference | null;
   onPipeSelect: (pipe: PipeReference | null) => void;
 }) {
+  const v = result.validation;
+
   return (
     <>
-      <div className="analysis-summary-grid">
-        <div className="analysis-metric">
-          <span>Flujo máximo</span>
-          <strong>{formatNumber(result.maximum_flow)}</strong>
+      <dl className="kv-grid">
+        <div>
+          <dt>Flujo máximo</dt>
+          <dd className="num">{formatNumber(result.maximum_flow)}</dd>
         </div>
 
-        <div className="analysis-metric">
-          <span>Corte mínimo</span>
-          <strong>
+        <div>
+          <dt>Corte mínimo</dt>
+          <dd className="num">
             {formatNumber(result.minimum_cut_capacity)}
-          </strong>
+          </dd>
         </div>
 
-        <div className="analysis-metric">
-          <span>Distancia al destino</span>
-          <strong>
+        <div>
+          <dt>Distancia al destino</dt>
+          <dd className="num">
             {formatNumber(result.destination_distance)}
-          </strong>
+          </dd>
         </div>
 
-        <div className="analysis-metric">
-          <span>Aumentos</span>
-          <strong>{result.augmentations}</strong>
+        <div>
+          <dt>Caminos aumentantes</dt>
+          <dd className="num">{result.augmentations}</dd>
         </div>
-      </div>
+      </dl>
 
-      <div className="flow-heading">
-        <h4>
-          Fuente {result.source} → Destino {result.destination}
-        </h4>
+      <ul className="checks" aria-label="Validaciones del flujo">
+        <Check ok={v.capacidad} label="Capacidad" />
+        <Check ok={v.conservacion} label="Conservación" />
+        <Check ok={v.maximo_minimo_corte} label="Flujo = corte mínimo" />
+      </ul>
 
-        <span className="validation-badge">
-          {result.validation.capacidad &&
-          result.validation.conservacion &&
-          result.validation.maximo_minimo_corte
-            ? "Validación correcta"
-            : "Revisar validación"}
-        </span>
-      </div>
+      <SectionTitle
+        title={`Tuberías del sector`}
+        aside={
+          <span className="num">
+            {result.source} → {result.destination}
+          </span>
+        }
+      />
 
-      <div className="table-wrapper">
-        <table className="analysis-table">
+      <div className="table-wrap">
+        <table className="data-table">
           <thead>
             <tr>
               <th>Tubería</th>
-              <th>Capacidad</th>
-              <th>Utilizado</th>
-              <th>Disponible</th>
+              <th className="r">Cap.</th>
+              <th className="r">Usado</th>
+              <th className="r">Libre</th>
               <th>Uso</th>
             </tr>
           </thead>
@@ -119,21 +181,21 @@ function FlowDetails({
                 pipe.v,
               );
 
+              const toggle = () =>
+                onPipeSelect(
+                  selected ? null : { u: pipe.u, v: pipe.v },
+                );
+
+              const usage = Math.min(
+                100,
+                Math.max(0, pipe.utilization_percent),
+              );
+
               return (
                 <tr
                   key={`${pipe.u}-${pipe.v}-${index}`}
-                  className={
-                    selected
-                      ? "pipe-row-selected"
-                      : "pipe-row"
-                  }
-                  onClick={() =>
-                    onPipeSelect(
-                      selected
-                        ? null
-                        : { u: pipe.u, v: pipe.v },
-                    )
-                  }
+                  className={selected ? "is-selected" : ""}
+                  onClick={toggle}
                   tabIndex={0}
                   aria-selected={selected}
                   onKeyDown={(event) => {
@@ -142,40 +204,30 @@ function FlowDetails({
                       event.key === " "
                     ) {
                       event.preventDefault();
-
-                      onPipeSelect(
-                        selected
-                          ? null
-                          : { u: pipe.u, v: pipe.v },
-                      );
+                      toggle();
                     }
                   }}
                 >
-                  <td>{pipe.u} – {pipe.v}</td>
-                  <td>{formatNumber(pipe.capacity)}</td>
-                  <td>{formatNumber(pipe.used)}</td>
-                  <td>{formatNumber(pipe.remaining)}</td>
-
+                  <td className="num">
+                    {pipe.u}–{pipe.v}
+                  </td>
+                  <td className="num r">
+                    {formatNumber(pipe.capacity)}
+                  </td>
+                  <td className="num r">
+                    {formatNumber(pipe.used)}
+                  </td>
+                  <td className="num r">
+                    {formatNumber(pipe.remaining)}
+                  </td>
                   <td>
-                    <div className="utilization-cell">
-                      <div className="utilization-bar">
-                        <div
-                          className="utilization-fill"
-                          style={{
-                            width: `${Math.min(
-                              100,
-                              Math.max(
-                                0,
-                                pipe.utilization_percent,
-                              ),
-                            )}%`,
-                          }}
-                        />
+                    <div className="usage">
+                      <div className="usage-bar">
+                        <span style={{ width: `${usage}%` }} />
                       </div>
-
-                      {formatNumber(
-                        pipe.utilization_percent,
-                      )}%
+                      <span className="num">
+                        {formatNumber(pipe.utilization_percent)}%
+                      </span>
                     </div>
                   </td>
                 </tr>
@@ -185,8 +237,8 @@ function FlowDetails({
         </table>
       </div>
 
-      <p className="interaction-hint">
-        Selecciona una tubería para localizarla en el grafo.
+      <p className="hint">
+        Selecciona una fila para ubicar la tubería en el mapa.
       </p>
     </>
   );
@@ -212,125 +264,161 @@ export default function AnalysisPanel({
       (flow) => flow.source === selectedSource,
     ) ?? data.maximum_flow[0];
 
+  const sectorColors = buildSectorColors(
+    data.sectorization.sectors,
+  );
+
   function changeTab(tab: AnalysisTab) {
     setActiveTab(tab);
     onModeChange(tab);
     onPipeSelect(null);
   }
 
+  const office = data.office_analysis;
+
   return (
-    <section className="analysis-panel">
-      <div className="analysis-header">
-        <div>
-          <h2>Análisis de la red</h2>
-          <p>
-            Resultados calculados por los algoritmos del backend.
-          </p>
-        </div>
+    <section className="analysis">
+      <nav
+        className="layer-tabs"
+        role="tablist"
+        aria-label="Capa de análisis"
+      >
+        {TABS.map((tab) => {
+          const active = activeTab === tab.id;
+          const Icon = tab.icon;
 
-        <span className="analysis-instance">
-          {data.instance} ·{" "}
-          {data.expanded ? "Expandida" : "Original"}
-        </span>
-      </div>
-
-      <nav className="analysis-tabs">
-        {TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            className={
-              activeTab === tab.id ? "active" : ""
-            }
-            onClick={() => changeTab(tab.id)}
-          >
-            {tab.label}
-          </button>
-        ))}
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              className={`layer-tab ${active ? "is-active" : ""}`}
+              onClick={() => changeTab(tab.id)}
+            >
+              <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
       </nav>
 
-      <div className="analysis-content">
+      <div className="analysis-body" role="tabpanel">
         {/* SECTORIZACIÓN */}
 
         {activeTab === "sectors" && (
           <>
-            <div className="analysis-section-heading">
-              <h3>Sectores de distribución</h3>
-              <span>
-                {data.sectorization.total_sectors} sectores
-              </span>
-            </div>
+            <MethodNote method="Dijkstra">
+              Cada nodo queda en el sector de la fuente más cercana
+              siguiendo la red.
+            </MethodNote>
 
-            <div className="sector-grid">
-              {Object.entries(
-                data.sectorization.sectors,
-              ).map(([source, nodes]) => {
-                const id = Number(source);
-                const selected = selectedSector === id;
-
-                return (
+            <SectionTitle
+              title="Sectores"
+              aside={
+                selectedSector !== null ? (
                   <button
                     type="button"
-                    className={`sector-card interactive-card ${
-                      selected ? "selected-sector-card" : ""
-                    }`}
-                    key={source}
-                    onClick={() => {
-                      onSectorSelect(
-                        selected ? null : id,
-                      );
-                      onFocusNode(id);
-                    }}
-                    aria-pressed={selected}
+                    className="link-button"
+                    onClick={() => onSectorSelect(null)}
                   >
-                    <div className="sector-card-heading">
-                      <strong>Sector {source}</strong>
-                      <span>{nodes.length} nodos</span>
-                    </div>
-
-                    <p>Fuente principal: {source}</p>
-
-                    <div className="node-chips">
-                      {nodes.map((node) => (
-                        <span key={node}>{node}</span>
-                      ))}
-                    </div>
-
-                    <small>
-                      {selected
-                        ? "Sector seleccionado"
-                        : "Seleccionar y enfocar sector"}
-                    </small>
+                    Mostrar todos
                   </button>
-                );
-              })}
-            </div>
+                ) : (
+                  plural(
+                    data.sectorization.total_sectors,
+                    "sector",
+                    "sectores",
+                  )
+                )
+              }
+            />
 
-            <div className="analysis-section-heading">
-              <h3>Tuberías cerradas entre sectores</h3>
-              <span>
-                {data.sectorization.closed_pipes.length}
-              </span>
-            </div>
+            <ul className="row-list">
+              {Object.entries(data.sectorization.sectors).map(
+                ([source, nodes]) => {
+                  const id = Number(source);
+                  const selected = selectedSector === id;
+
+                  return (
+                    <li key={source}>
+                      <button
+                        type="button"
+                        className={`row ${selected ? "is-selected" : ""}`}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          onSectorSelect(selected ? null : id);
+                          onFocusNode(id);
+                        }}
+                      >
+                        <span
+                          className="swatch"
+                          style={{
+                            background: sectorColors.get(id),
+                          }}
+                        />
+                        <span className="row-main">
+                          Fuente <span className="num">{source}</span>
+                        </span>
+                        <span className="row-meta">
+                          {plural(nodes.length, "nodo", "nodos")}
+                        </span>
+                        <ChevronRight
+                          size={15}
+                          strokeWidth={1.75}
+                          className="row-chevron"
+                          aria-hidden="true"
+                        />
+                      </button>
+
+                      {selected && (
+                        <div className="chips">
+                          {nodes.map((node) => (
+                            <span key={node} className="chip num">
+                              {node}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </li>
+                  );
+                },
+              )}
+            </ul>
+
+            <SectionTitle
+              title="Tuberías cerradas entre sectores"
+              aside={
+                <span className="num">
+                  {data.sectorization.closed_pipes.length}
+                </span>
+              }
+            />
 
             {data.sectorization.closed_pipes.length > 0 ? (
-              <div className="node-chips">
+              <div className="chips">
                 {data.sectorization.closed_pipes.map(
                   (pipe, index) => (
-                    <span
+                    <button
+                      type="button"
                       key={`${pipe.u}-${pipe.v}-${index}`}
-                      className="closed-pipe-chip"
-                      title="Tubería entre dos sectores"
+                      className={`chip chip-danger num ${
+                        samePipe(selectedPipe, pipe.u, pipe.v)
+                          ? "is-selected"
+                          : ""
+                      }`}
+                      title="Ubicar en el mapa"
+                      onClick={() =>
+                        onPipeSelect({ u: pipe.u, v: pipe.v })
+                      }
                     >
-                      {pipe.u} – {pipe.v}
-                    </span>
+                      {pipe.u}–{pipe.v}
+                    </button>
                   ),
                 )}
               </div>
             ) : (
-              <p className="muted">
-                No existen tuberías cerradas.
-              </p>
+              <p className="muted">No hay tuberías cerradas.</p>
             )}
           </>
         )}
@@ -339,37 +427,49 @@ export default function AnalysisPanel({
 
         {activeTab === "freshness" && (
           <>
-            <div className="analysis-section-heading">
-              <h3>Frescura del agua</h3>
-              <span>
-                Destino más lejano de cada fuente
-              </span>
-            </div>
+            <MethodNote method="Dijkstra">
+              Para cada fuente, el nodo de su sector al que el agua
+              tarda más en llegar.
+            </MethodNote>
 
-            <div className="result-card-grid">
+            <SectionTitle title="Nodo más lejano por fuente" />
+
+            <ul className="row-list">
               {data.freshness.map((item) => (
-                <button
-                  type="button"
-                  className="result-card interactive-card"
-                  key={item.source}
-                  onClick={() => onFocusNode(item.destination)}
-                >
-                  <span className="result-label">
-                    Fuente {item.source}
-                  </span>
-
-                  <strong>
-                    Nodo {item.destination}
-                  </strong>
-
-                  <span className="result-value">
-                    {formatNumber(item.distance)}
-                  </span>
-
-                  <small>Enfocar destino en el grafo</small>
-                </button>
+                <li key={item.source}>
+                  <button
+                    type="button"
+                    className="row"
+                    onClick={() => onFocusNode(item.destination)}
+                  >
+                    <span
+                      className="swatch"
+                      style={{
+                        background: sectorColors.get(item.source),
+                      }}
+                    />
+                    <span className="row-main">
+                      Fuente <span className="num">{item.source}</span>
+                      <span className="row-arrow">→</span>
+                      Nodo <span className="num">{item.destination}</span>
+                    </span>
+                    <span className="row-meta num">
+                      {formatNumber(item.distance)}
+                    </span>
+                    <Crosshair
+                      size={15}
+                      strokeWidth={1.75}
+                      className="row-chevron"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </li>
               ))}
-            </div>
+            </ul>
+
+            <p className="hint">
+              La cifra es la distancia mínima desde la fuente.
+            </p>
           </>
         )}
 
@@ -377,30 +477,43 @@ export default function AnalysisPanel({
 
         {activeTab === "flow" && (
           <>
-            <div className="analysis-section-heading">
-              <h3>Flujo máximo por sector</h3>
-              <span>Edmonds-Karp</span>
-            </div>
+            <MethodNote method="Edmonds-Karp">
+              Flujo máximo desde cada fuente hasta el nodo más lejano
+              de su sector.
+            </MethodNote>
 
-            <div className="flow-source-selector">
-              {data.maximum_flow.map((flow) => (
-                <button
-                  key={flow.source}
-                  type="button"
-                  className={
-                    selectedFlow?.source === flow.source
-                      ? "selected"
-                      : ""
-                  }
-                  onClick={() => {
-                    setSelectedSource(flow.source);
-                    onPipeSelect(null);
-                    onFocusNode(flow.source);
-                  }}
-                >
-                  Fuente {flow.source}
-                </button>
-              ))}
+            <div
+              className="segmented segmented-block"
+              role="radiogroup"
+              aria-label="Fuente"
+            >
+              {data.maximum_flow.map((flow) => {
+                const active =
+                  selectedFlow?.source === flow.source;
+
+                return (
+                  <button
+                    key={flow.source}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={active ? "is-active" : ""}
+                    onClick={() => {
+                      setSelectedSource(flow.source);
+                      onPipeSelect(null);
+                      onFocusNode(flow.source);
+                    }}
+                  >
+                    <span
+                      className="swatch swatch-sm"
+                      style={{
+                        background: sectorColors.get(flow.source),
+                      }}
+                    />
+                    Fuente {flow.source}
+                  </button>
+                );
+              })}
             </div>
 
             {selectedFlow ? (
@@ -421,101 +534,99 @@ export default function AnalysisPanel({
 
         {activeTab === "sampling" && (
           <>
-            <div className="analysis-section-heading">
-              <h3>Ruta de muestreo</h3>
-              <span>Oficina {data.sampling.office}</span>
-            </div>
+            <MethodNote method="Floyd-Warshall · 2-opt · Or-opt">
+              Recorrido que sale de la oficina, visita los puntos de
+              muestreo y regresa.
+            </MethodNote>
 
-            <div className="analysis-summary-grid">
-              <div className="analysis-metric">
-                <span>Distancia total</span>
-                <strong>
+            <dl className="kv-grid kv-grid-3">
+              <div>
+                <dt>Distancia total</dt>
+                <dd className="num">
                   {formatNumber(data.sampling.total_length)}
-                </strong>
+                </dd>
               </div>
 
-              <div className="analysis-metric">
-                <span>Tuberías recorridas</span>
-                <strong>
-                  {data.sampling.steps.length}
-                </strong>
+              <div>
+                <dt>Tramos</dt>
+                <dd className="num">{data.sampling.steps.length}</dd>
               </div>
 
-              <div className="analysis-metric">
-                <span>Nodos de muestreo</span>
-                <strong>
+              <div>
+                <dt>Puntos</dt>
+                <dd className="num">
                   {data.sampling.nodes_to_sample.length}
-                </strong>
+                </dd>
               </div>
-            </div>
+            </dl>
 
-            <h4>Secuencia del recorrido</h4>
+            <SectionTitle
+              title="Secuencia"
+              aside={
+                <>
+                  Oficina <span className="num">{data.sampling.office}</span>
+                </>
+              }
+            />
 
-            <div className="path-sequence">
+            <ol className="path">
               {data.sampling.path.map((node, index) => (
-                <span key={`${node}-${index}`}>
+                <li key={`${node}-${index}`}>
                   <button
                     type="button"
+                    className="chip num"
                     onClick={() => onFocusNode(node)}
-                    className="path-node-button"
                   >
                     {node}
                   </button>
-
-                  {index < data.sampling.path.length - 1 && (
-                    <b> → </b>
-                  )}
-                </span>
+                </li>
               ))}
-            </div>
+            </ol>
 
-            <div className="analysis-section-heading">
-              <h3>Tramos del recorrido</h3>
-              <span>
-                {data.sampling.steps.length} pasos
-              </span>
-            </div>
+            <SectionTitle
+              title="Tramos"
+              aside={plural(data.sampling.steps.length, "paso", "pasos")}
+            />
 
-            <div className="route-steps">
-              {data.sampling.steps.map((step, index) => (
-                <button
-                  type="button"
-                  key={`${step.from}-${step.to}-${index}`}
-                  className={`route-step ${
-                    samePipe(
-                      selectedPipe,
-                      step.from,
-                      step.to,
-                    )
-                      ? "route-step-selected"
-                      : ""
-                  }`}
-                  onClick={() =>
-                    onPipeSelect({
-                      u: step.from,
-                      v: step.to,
-                    })
-                  }
-                >
-                  <span className="route-step-number">
-                    {index + 1}
-                  </span>
+            <ol className="steps">
+              {data.sampling.steps.map((step, index) => {
+                const selected = samePipe(
+                  selectedPipe,
+                  step.from,
+                  step.to,
+                );
 
-                  <span className="route-step-nodes">
-                    {step.from} → {step.to}
-                  </span>
-
-                  <span className="route-step-length">
-                    {formatNumber(step.length)}
-                  </span>
-                </button>
-              ))}
-            </div>
+                return (
+                  <li key={`${step.from}-${step.to}-${index}`}>
+                    <button
+                      type="button"
+                      className={`step ${selected ? "is-selected" : ""}`}
+                      onClick={() =>
+                        onPipeSelect({ u: step.from, v: step.to })
+                      }
+                    >
+                      <span className="step-index num">
+                        {index + 1}
+                      </span>
+                      <span className="num">
+                        {step.from} → {step.to}
+                      </span>
+                      <span className="step-length num">
+                        {formatNumber(step.length)}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
 
             {data.sampling.unreachable_nodes.length > 0 && (
-              <p className="warning-text">
-                Nodos sin camino desde la oficina:{" "}
-                {data.sampling.unreachable_nodes.join(", ")}
+              <p className="notice">
+                <TriangleAlert size={15} strokeWidth={1.75} aria-hidden="true" />
+                Sin camino desde la oficina:{" "}
+                <span className="num">
+                  {data.sampling.unreachable_nodes.join(", ")}
+                </span>
               </p>
             )}
           </>
@@ -525,129 +636,120 @@ export default function AnalysisPanel({
 
         {activeTab === "offices" && (
           <>
-            {!data.office_analysis ? (
-              <p className="muted">
-                El análisis de nueva oficina está disponible
-                al consultar la red expandida.
-              </p>
+            {!office ? (
+              <div className="empty">
+                <Building2 size={22} strokeWidth={1.5} aria-hidden="true" />
+                <p>
+                  El análisis de nueva oficina se calcula sobre la red
+                  expandida. Cámbiala desde <strong>Red → Expandida</strong>{" "}
+                  en la barra superior.
+                </p>
+              </div>
             ) : (
               <>
-                <div className="analysis-section-heading">
-                  <h3>Optimización de oficinas</h3>
-                  <span>Comparación de ubicaciones</span>
-                </div>
+                <MethodNote method="Evaluación de candidatos">
+                  Se prueba cada nodo como nueva oficina y se elige el que
+                  reduce la jornada más larga.
+                </MethodNote>
 
-                <div className="office-comparison">
+                <div className="compare">
                   <button
                     type="button"
-                    className="result-card interactive-card"
+                    className="compare-card"
                     onClick={() =>
-                      onFocusNode(
-                        data.office_analysis!.proposed.new_office_node,
-                      )
+                      onFocusNode(office.proposed.new_office_node)
                     }
                   >
-                    <span className="result-label">
-                      Ubicación propuesta
+                    <span className="compare-label">
+                      <span className="ring ring-water" />
+                      Propuesta
                     </span>
-
                     <strong>
                       Nodo{" "}
-                      {data.office_analysis.proposed.new_office_node}
+                      <span className="num">
+                        {office.proposed.new_office_node}
+                      </span>
                     </strong>
-
-                    <span className="result-value">
-                      {formatNumber(
-                        data.office_analysis.proposed.max_workload,
-                      )}
+                    <span className="compare-value num">
+                      {formatNumber(office.proposed.max_workload)}
                     </span>
-
-                    <small>
-                      Jornada más larga · Enfocar
-                    </small>
+                    <span className="compare-caption">
+                      jornada más larga
+                    </span>
                   </button>
 
                   <button
                     type="button"
-                    className="result-card best-office interactive-card"
+                    className="compare-card is-best"
                     onClick={() =>
-                      onFocusNode(
-                        data.office_analysis!.best.new_office_node,
-                      )
+                      onFocusNode(office.best.new_office_node)
                     }
                   >
-                    <span className="result-label">
+                    <span className="compare-label">
+                      <span className="ring ring-route" />
                       Mejor ubicación
                     </span>
-
                     <strong>
                       Nodo{" "}
-                      {data.office_analysis.best.new_office_node}
+                      <span className="num">
+                        {office.best.new_office_node}
+                      </span>
                     </strong>
-
-                    <span className="result-value">
-                      {formatNumber(
-                        data.office_analysis.best.max_workload,
-                      )}
+                    <span className="compare-value num">
+                      {formatNumber(office.best.max_workload)}
                     </span>
-
-                    <small>
-                      Jornada más larga · Enfocar
-                    </small>
+                    <span className="compare-caption">
+                      jornada más larga
+                    </span>
                   </button>
                 </div>
 
-                <div className="analysis-section-heading">
-                  <h3>Mejores candidatos</h3>
-                  <span>Top 5</span>
-                </div>
+                <SectionTitle
+                  title="Mejores candidatos"
+                  aside={`Top ${office.top_candidates.length}`}
+                />
 
-                <div className="table-wrapper">
-                  <table className="analysis-table">
+                <div className="table-wrap">
+                  <table className="data-table">
                     <thead>
                       <tr>
                         <th>Nodo</th>
-                        <th>Jornada máxima</th>
-                        <th>Distancia total</th>
+                        <th className="r">Jornada máx.</th>
+                        <th className="r">Distancia total</th>
                       </tr>
                     </thead>
 
                     <tbody>
-                      {data.office_analysis.top_candidates.map(
-                        (candidate) => (
-                          <tr
-                            key={candidate.node}
-                            className="candidate-row"
-                            onClick={() =>
-                              onFocusNode(candidate.node)
+                      {office.top_candidates.map((candidate) => (
+                        <tr
+                          key={candidate.node}
+                          onClick={() => onFocusNode(candidate.node)}
+                          tabIndex={0}
+                          onKeyDown={(event) => {
+                            if (
+                              event.key === "Enter" ||
+                              event.key === " "
+                            ) {
+                              event.preventDefault();
+                              onFocusNode(candidate.node);
                             }
-                            tabIndex={0}
-                            onKeyDown={(event) => {
-                              if (
-                                event.key === "Enter" ||
-                                event.key === " "
-                              ) {
-                                event.preventDefault();
-                                onFocusNode(candidate.node);
-                              }
-                            }}
-                          >
-                            <td>{candidate.node}</td>
-                            <td>
-                              {formatNumber(candidate.max_workload)}
-                            </td>
-                            <td>
-                              {formatNumber(candidate.total_distance)}
-                            </td>
-                          </tr>
-                        ),
-                      )}
+                          }}
+                        >
+                          <td className="num">{candidate.node}</td>
+                          <td className="num r">
+                            {formatNumber(candidate.max_workload)}
+                          </td>
+                          <td className="num r">
+                            {formatNumber(candidate.total_distance)}
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
 
-                <p className="interaction-hint">
-                  Selecciona una ubicación para encontrarla en el grafo.
+                <p className="hint">
+                  Selecciona un candidato para ubicarlo en el mapa.
                 </p>
               </>
             )}

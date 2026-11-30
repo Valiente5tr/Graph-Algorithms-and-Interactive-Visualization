@@ -1,31 +1,90 @@
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap");
-
-* {
-  box-sizing: border-box;
-}
-
 :root {
-  font-family: "Inter", sans-serif;
-  color: #e2e8f0;
-  background: #0b1120;
+  /* Superficies */
+  --paper: #f2f0e9;
+  --grid-minor: rgba(46, 64, 82, 0.05);
+  --grid-major: rgba(46, 64, 82, 0.11);
+  --surface: #ffffff;
+  --surface-sunken: #f6f5f1;
+  --surface-hover: #efeee8;
+
+  /* Texto y líneas */
+  --ink: #1b2530;
+  --ink-2: #46525e;
+  --ink-3: #75808b;
+  --line: #dddcd4;
+  --line-strong: #c5c6bd;
+
+  /* Acentos */
+  --water: #1c64a8;
+  --water-strong: #134c82;
+  --water-soft: #e5eef8;
+  --ok: #2b7a4b;
+  --ok-soft: #e4f1e8;
+  --warn: #8f5d00;
+  --warn-soft: #fbf0d9;
+  --danger: #b3261e;
+  --danger-soft: #fbe8e6;
+  --route: #16795a;
+  --highlight: #e8a200;
+
+  /* Tipografía */
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Medidas */
+  --radius: 6px;
+  --topbar-h: 52px;
+  --panel-w: 380px;
+  --status-h: 28px;
+  --shadow-float:
+    0 1px 2px rgba(27, 37, 48, 0.1),
+    0 4px 14px rgba(27, 37, 48, 0.08);
+
+  color-scheme: light;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--paper);
 
   font-synthesis: none;
   text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
 body {
   margin: 0;
-  min-width: 360px;
-  min-height: 100vh;
+  min-width: 320px;
+  background: var(--paper);
 }
 
 button,
 input,
 select {
   font: inherit;
+  color: inherit;
 }
 
-button,
-select {
+button {
   cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 2px solid var(--water);
+  outline-offset: 2px;
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }

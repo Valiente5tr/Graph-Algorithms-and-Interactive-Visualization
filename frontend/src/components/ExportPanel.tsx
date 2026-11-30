@@ -1,109 +1,80 @@
-import type {
-  ExportFormat,
-} from "../services/api";
+import {
+  Braces,
+  FileSpreadsheet,
+  FileText,
+  LoaderCircle,
+  type LucideIcon,
+} from "lucide-react";
+
+import type { ExportFormat } from "../services/api";
 
 interface ExportPanelProps {
-  instance: string;
-  expanded: boolean;
   loadingFormat: ExportFormat | null;
-  error: string | null;
+  disabled?: boolean;
   onDownload: (format: ExportFormat) => void;
 }
 
 const OPTIONS: {
   format: ExportFormat;
+  label: string;
   title: string;
-  description: string;
-  extension: string;
+  icon: LucideIcon;
 }[] = [
   {
     format: "pdf",
-    title: "Reporte técnico",
-    description:
-      "Informe con tablas, resultados y validaciones de la red.",
-    extension: "PDF",
+    label: "PDF",
+    title: "Reporte técnico con tablas, resultados y validaciones",
+    icon: FileText,
   },
   {
     format: "csv",
-    title: "Datos tabulares",
-    description:
-      "Nodos, tuberías, sectores, flujos y recorridos.",
-    extension: "CSV",
+    label: "CSV",
+    title: "Nodos, tuberías, sectores, flujos y recorridos en tablas",
+    icon: FileSpreadsheet,
   },
   {
     format: "json",
-    title: "Datos completos",
-    description:
-      "Geometría y resultados estructurados para reutilización.",
-    extension: "JSON",
+    label: "JSON",
+    title: "Geometría y resultados completos en formato estructurado",
+    icon: Braces,
   },
 ];
 
 export default function ExportPanel({
-  instance,
-  expanded,
   loadingFormat,
-  error,
+  disabled = false,
   onDownload,
 }: ExportPanelProps) {
   return (
-    <section className="export-panel">
-      <div className="export-header">
-        <div>
-          <h2>Exportar resultados</h2>
-          <p>
-            Descarga los resultados de {instance} en su versión{" "}
-            {expanded ? "expandida" : "original"}.
-          </p>
-        </div>
+    <div className="topbar-field export-group">
+      <span className="field-label">Exportar</span>
 
-        <span className="export-context">
-          {instance} · {expanded ? "Expandida" : "Original"}
-        </span>
-      </div>
-
-      <div className="export-options">
+      <div className="button-group">
         {OPTIONS.map((option) => {
-          const isLoading = loadingFormat === option.format;
+          const loading = loadingFormat === option.format;
+          const Icon = loading ? LoaderCircle : option.icon;
 
           return (
-            <article
-              className="export-card"
+            <button
               key={option.format}
+              type="button"
+              className="tool-button"
+              title={option.title}
+              disabled={disabled || loadingFormat !== null}
+              onClick={() => onDownload(option.format)}
+              aria-busy={loading}
             >
-              <div>
-                <span
-                  className={`export-extension ${option.format}`}
-                >
-                  {option.extension}
-                </span>
-
-                <h3>{option.title}</h3>
-                <p>{option.description}</p>
-              </div>
-
-              <button
-                type="button"
-                disabled={loadingFormat !== null}
-                onClick={() => onDownload(option.format)}
-              >
-                {isLoading ? "Generando..." : "Descargar"}
-              </button>
-            </article>
+              <Icon
+                size={15}
+                strokeWidth={1.75}
+                className={loading ? "spin" : undefined}
+                aria-hidden="true"
+              />
+              {option.label}
+            </button>
           );
         })}
       </div>
-
-      {error && (
-        <p className="export-error" role="alert">
-          {error}
-        </p>
-      )}
-
-      <p className="export-note">
-        La imagen PNG se descarga desde el visualizador y conserva
-        la vista y el modo de análisis actuales.
-      </p>
-    </section>
+    </div>
   );
 }

@@ -3,13 +3,26 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 
+import {
+  ChevronLeft,
+  ChevronRight,
+  LoaderCircle,
+  Unplug,
+  X,
+} from "lucide-react";
+
 import Header from "./components/Header";
-import NetworkControls from "./components/NetworkControls";
 import AnalysisPanel from "./components/AnalysisPanel";
+import NodeSearch from "./components/NodeSearch";
+import MapLegend from "./components/MapLegend";
+import ElementInspector from "./components/ElementInspector";
+import MethodsSection from "./components/MethodsSection";
 
 import type {
   ApiStatus,
@@ -36,20 +49,31 @@ import {
   getInstances,
   getNetwork,
   getAnalysis,
-} from "./services/api";
-
-import ExportPanel from "./components/ExportPanel";
-
-import {
   downloadExport,
   type ExportFormat,
 } from "./services/api";
+
+import { buildSectorColors } from "./lib/palette";
 
 import "./App.css";
 
 const NetworkGraph = lazy(
   () => import("./components/NetworkGraph"),
 );
+
+function MapMessage({
+  tone = "info",
+  children,
+}: {
+  tone?: "info" | "error";
+  children: ReactNode;
+}) {
+  return (
+    <div className="map-message-wrap">
+      <div className={`map-message is-${tone}`}>{children}</div>
+    </div>
+  );
+}
 
 function App() {
   const [instances, setInstances] = useState<string[]>([]);
@@ -89,10 +113,12 @@ function App() {
   const [error, setError] = useState<string | null>(null);
 
   const [exportingFormat, setExportingFormat] =
-  useState<ExportFormat | null>(null);
+    useState<ExportFormat | null>(null);
 
   const [exportError, setExportError] =
-  useState<string | null>(null);
+    useState<string | null>(null);
+
+  const [panelOpen, setPanelOpen] = useState(true);
 
   // ------------------------------------------------
   // 1. COMPROBAR CONEXIÓN CON FASTAPI
@@ -295,6 +321,29 @@ function App() {
     [],
   );
 
+  // Búsqueda: selecciona el nodo y lo centra.
+  const handleSearchNode = useCallback(
+    (nodeId: number) => {
+      const node = network?.nodes.find(
+        (item) => item.id === nodeId,
+      );
+
+      if (!node) return;
+
+      setSelectedNode(node);
+      setSelectedEdge(null);
+      setSelectedPipe(null);
+      handleFocusNode(nodeId);
+    },
+    [network, handleFocusNode],
+  );
+
+  const handleCloseInspector = useCallback(() => {
+    setSelectedNode(null);
+    setSelectedEdge(null);
+    setSelectedPipe(null);
+  }, []);
+
   // ------------------------------------------------
   // 7. CAMBIO DE ANÁLISIS
   // ------------------------------------------------
@@ -324,6 +373,10 @@ function App() {
     [],
   );
 
+  // ------------------------------------------------
+  // 9. EXPORTACIONES
+  // ------------------------------------------------
+
   const handleExport = useCallback(
     async (format: ExportFormat) => {
       setExportingFormat(format);
@@ -348,265 +401,64 @@ function App() {
     [selectedInstance, expanded],
   );
 
+  // ------------------------------------------------
+  // DATOS DERIVADOS
+  // ------------------------------------------------
+
+  const nodeIds = useMemo(
+    () => network?.nodes.map((node) => node.id) ?? [],
+    [network],
+  );
+
+  const sectorColors = useMemo(
+    () =>
+      analysis
+        ? buildSectorColors(analysis.sectorization.sectors)
+        : new Map<number, string>(),
+    [analysis],
+  );
+
+  const selectedEdgeIndex =
+    selectedEdge && network
+      ? network.edges.indexOf(selectedEdge)
+      : -1;
+
+  const ready = Boolean(network && analysis && !loading);
+
   return (
     <div className="app">
-      <Header apiStatus={apiStatus} />
+      <Header
+        apiStatus={apiStatus}
+        instances={instances}
+        selectedInstance={selectedInstance}
+        expanded={expanded}
+        onInstanceChange={setSelectedInstance}
+        onExpandedChange={setExpanded}
+        controlsDisabled={loading || instances.length === 0}
+        exportingFormat={exportingFormat}
+        exportDisabled={!ready}
+        onExport={handleExport}
+      />
 
-      <main className="dashboard">
+      <main className={`stage ${panelOpen ? "" : "panel-closed"}`}>
         {/* ---------------------------------------
-            BARRA IZQUIERDA
+            PANEL LATERAL
         --------------------------------------- */}
 
-        <aside className="sidebar">
-          <NetworkControls
-            instances={instances}
-            selectedInstance={selectedInstance}
-            expanded={expanded}
-            onInstanceChange={setSelectedInstance}
-            onExpandedChange={setExpanded}
-            disabled={loading || instances.length === 0}
+        <aside
+          id="side-panel"
+          className="side-panel"
+          aria-label="Análisis de la red"
+          hidden={!panelOpen}
+        >
+          <NodeSearch
+            key={`${selectedInstance}-${expanded}`}
+            nodeIds={nodeIds}
+            disabled={!ready}
+            onSelect={handleSearchNode}
           />
 
-          <section className="panel">
-            <h2>Estado de la red</h2>
-
-            {network ? (
-              <div className="metrics">
-                <div className="metric">
-                  <strong>{network.counts.nodes}</strong>
-                  <span>Nodos</span>
-                </div>
-
-                <div className="metric">
-                  <strong>{network.counts.edges}</strong>
-                  <span>Tuberías</span>
-                </div>
-
-                <div className="metric">
-                  <strong>{network.counts.sources}</strong>
-                  <span>Fuentes</span>
-                </div>
-
-                <div className="metric">
-                  <strong>{network.counts.offices}</strong>
-                  <span>Oficinas</span>
-                </div>
-              </div>
-            ) : (
-              <p className="muted">
-                Esperando información de la red...
-              </p>
-            )}
-          </section>
-
-          <section className="panel">
-            <h2>Referencias</h2>
-
-            <div className="legend-item">
-              <span className="legend-dot source-color" />
-              Fuente de agua
-            </div>
-
-            <div className="legend-item">
-              <span className="legend-dot office-color" />
-              Oficina
-            </div>
-
-            <div className="legend-item">
-              <span className="legend-dot new-color" />
-              Nodo nuevo
-            </div>
-
-            <div className="legend-item">
-              <span className="legend-dot normal-color" />
-              Nodo
-            </div>
-          </section>
-        </aside>
-
-        {/* ---------------------------------------
-            VISUALIZADOR
-        --------------------------------------- */}
-
-        <section className="workspace">
-          <div className="workspace-header">
-            <div>
-              <h2>Visualización de red</h2>
-
-              <p>
-                Instancia {selectedInstance} ·{" "}
-                {expanded ? "Red expandida" : "Red original"}
-              </p>
-            </div>
-
-            {network && !loading && (
-              <span className="loaded-badge">
-                Datos cargados
-              </span>
-            )}
-          </div>
-
-          <div className="graph-panel">
-            {loading ? (
-              <div className="message">
-                Cargando información de la red...
-              </div>
-            ) : error ? (
-              <div className="message error">
-                <strong>Error de conexión</strong>
-                <p>{error}</p>
-                <small>
-                  Comprueba que FastAPI esté ejecutándose.
-                </small>
-              </div>
-            ) : network && analysis ? (
-              <Suspense
-                fallback={
-                  <div className="message">
-                    Cargando visualizador...
-                  </div>
-                }
-              >
-                <NetworkGraph
-                  network={network}
-                  analysis={analysis}
-                  visualizationMode={visualizationMode}
-                  highlightedPipe={selectedPipe}
-                  selectedSector={selectedSector}
-                  focusRequest={focusRequest}
-                  onNodeSelect={handleNodeSelect}
-                  onEdgeSelect={handleEdgeSelect}
-                />
-              </Suspense>
-            ) : (
-              <div className="message">
-                No hay información disponible.
-              </div>
-            )}
-          </div>
-
-          <div className="graph-footer">
-            <span>
-              Zoom, desplazamiento y selección de elementos.
-            </span>
-
-            {selectedSector !== null &&
-              visualizationMode === "sectors" && (
-                <button
-                  type="button"
-                  onClick={() => handleSectorSelect(null)}
-                >
-                  Mostrar todos los sectores
-                </button>
-              )}
-          </div>
-        </section>
-
-        {/* ---------------------------------------
-            BARRA DERECHA
-        --------------------------------------- */}
-
-        <aside className="details-sidebar">
-          <section className="panel">
-            <h2>Información del elemento</h2>
-
-            {selectedNode ? (
-              <>
-                <div className="selected-node">
-                  <span className="selected-node-number">
-                    {selectedNode.id}
-                  </span>
-
-                  <div>
-                    <strong>Nodo {selectedNode.id}</strong>
-                    <p>Elemento seleccionado</p>
-                  </div>
-                </div>
-
-                <div className="detail-row">
-                  <span>Coordenada X</span>
-                  <strong>{selectedNode.x}</strong>
-                </div>
-
-                <div className="detail-row">
-                  <span>Coordenada Y</span>
-                  <strong>{selectedNode.y}</strong>
-                </div>
-
-                <div className="detail-row">
-                  <span>Fuente</span>
-                  <strong>
-                    {selectedNode.is_source ? "Sí" : "No"}
-                  </strong>
-                </div>
-
-                <div className="detail-row">
-                  <span>Oficina</span>
-                  <strong>
-                    {selectedNode.is_office ? "Sí" : "No"}
-                  </strong>
-                </div>
-
-                <div className="detail-row">
-                  <span>Nodo nuevo</span>
-                  <strong>
-                    {selectedNode.is_new ? "Sí" : "No"}
-                  </strong>
-                </div>
-              </>
-            ) : selectedEdge ? (
-              <>
-                <div className="selected-node">
-                  <span className="selected-edge-icon">
-                    ↔
-                  </span>
-
-                  <div>
-                    <strong>Tubería</strong>
-                    <p>
-                      {selectedEdge.source} →{" "}
-                      {selectedEdge.target}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="detail-row">
-                  <span>Nodo de origen</span>
-                  <strong>{selectedEdge.source}</strong>
-                </div>
-
-                <div className="detail-row">
-                  <span>Nodo de destino</span>
-                  <strong>{selectedEdge.target}</strong>
-                </div>
-
-                <div className="detail-row">
-                  <span>Longitud</span>
-                  <strong>
-                    {selectedEdge.length.toFixed(2)}
-                  </strong>
-                </div>
-
-                <div className="detail-row">
-                  <span>Capacidad</span>
-                  <strong>{selectedEdge.capacity}</strong>
-                </div>
-              </>
-            ) : (
-              <p className="muted">
-                Selecciona un nodo o una tubería en el grafo
-                para consultar sus características.
-              </p>
-            )}
-          </section>
-        </aside>
-
-        {/* ---------------------------------------
-            ANÁLISIS
-        --------------------------------------- */}
-
-        <section className="analysis-section-wrapper">
-          {analysis && !loading && (
+          {ready && analysis ? (
             <AnalysisPanel
               data={analysis}
               selectedPipe={selectedPipe}
@@ -616,21 +468,114 @@ function App() {
               onSectorSelect={handleSectorSelect}
               onFocusNode={handleFocusNode}
             />
+          ) : (
+            <div className="panel-skeleton" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </div>
+          )}
+        </aside>
+
+        {/* ---------------------------------------
+            MAPA
+        --------------------------------------- */}
+
+        <section className="map-area" aria-label="Mapa de la red">
+          <button
+            type="button"
+            className="panel-toggle"
+            onClick={() => setPanelOpen((open) => !open)}
+            aria-expanded={panelOpen}
+            aria-controls="side-panel"
+            title={panelOpen ? "Ocultar panel" : "Mostrar panel"}
+          >
+            {panelOpen ? (
+              <ChevronLeft size={16} strokeWidth={1.75} />
+            ) : (
+              <ChevronRight size={16} strokeWidth={1.75} />
+            )}
+          </button>
+
+          {loading ? (
+            <MapMessage>
+              <LoaderCircle size={18} strokeWidth={1.75} className="spin" />
+              Cargando {selectedInstance}…
+            </MapMessage>
+          ) : error ? (
+            <MapMessage tone="error">
+              <Unplug size={20} strokeWidth={1.75} />
+              <div>
+                <strong>No se pudo conectar con el backend</strong>
+                <p>{error}</p>
+                <small>
+                  Verifica que FastAPI esté corriendo en el puerto 8000.
+                </small>
+              </div>
+            </MapMessage>
+          ) : network && analysis ? (
+            <Suspense
+              fallback={
+                <MapMessage>
+                  <LoaderCircle size={18} strokeWidth={1.75} className="spin" />
+                  Preparando el mapa…
+                </MapMessage>
+              }
+            >
+              <NetworkGraph
+                network={network}
+                analysis={analysis}
+                visualizationMode={visualizationMode}
+                highlightedPipe={selectedPipe}
+                selectedSector={selectedSector}
+                focusRequest={focusRequest}
+                selectedNodeId={selectedNode?.id ?? null}
+                selectedEdgeIndex={
+                  selectedEdgeIndex >= 0 ? selectedEdgeIndex : null
+                }
+                onNodeSelect={handleNodeSelect}
+                onEdgeSelect={handleEdgeSelect}
+              />
+            </Suspense>
+          ) : (
+            <MapMessage>No hay información disponible.</MapMessage>
+          )}
+
+          {ready && (
+            <div className="map-overlay-right">
+              <MapLegend
+                mode={visualizationMode}
+                hasNewNodes={(network?.new_nodes.length ?? 0) > 0}
+              />
+
+              <ElementInspector
+                node={selectedNode}
+                edge={selectedEdge}
+                analysis={analysis}
+                sectorColors={sectorColors}
+                onClose={handleCloseInspector}
+                onFocusNode={handleFocusNode}
+              />
+            </div>
+          )}
+
+          {exportError && (
+            <div className="toast" role="alert">
+              <span>{exportError}</span>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Cerrar aviso"
+                onClick={() => setExportError(null)}
+              >
+                <X size={15} strokeWidth={1.75} />
+              </button>
+            </div>
           )}
         </section>
-
-        {analysis && !loading && (
-        <section className="analysis-section-wrapper">
-          <ExportPanel
-            instance={selectedInstance}
-            expanded={expanded}
-            loadingFormat={exportingFormat}
-            error={exportError}
-            onDownload={handleExport}
-          />
-        </section>
-      )}
       </main>
+
+      <MethodsSection />
     </div>
   );
 }
