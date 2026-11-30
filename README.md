@@ -2,7 +2,19 @@
 
 Sistema de análisis y optimización de redes de distribución de agua mediante algoritmos de grafos, una API REST y una interfaz web interactiva.
 
-> **Estado:** aplicación funcional en entorno local. El backend, los endpoints principales, las exportaciones y la interfaz React están implementados. El despliegue público todavía no está configurado.
+[**Acceder a AQUANET**](https://valiente5tr.github.io/Graph-Algorithms-and-Interactive-Visualization/)
+
+AQUANET cuenta con una aplicación web publicada mediante **GitHub Pages**, con despliegue automatizado utilizando GitHub Actions.
+
+### ¿Cómo funciona actualmente?
+
+La aplicación utiliza una arquitectura distribuida:
+
+- **Frontend:** alojado en GitHub Pages mediante React, TypeScript y Vite. La interfaz permanece publicada y accesible desde Internet.
+- **Backend:** ejecutado localmente en un Mac mini mediante Python y FastAPI.
+- **Conectividad:** Cloudflare Tunnel permite que la aplicación web se comunique de forma segura con el backend local mediante HTTPS.
+
+> **Estado:** aplicación funcional tambien en entorno local.
 
 ## Descripción
 
@@ -76,7 +88,6 @@ Entorno utilizado para las últimas validaciones registradas:
 - Python 3.14.2
 - Node.js 25.5.0
 - npm 11.x
-- macOS con arquitectura Apple Silicon (`darwin-arm64`)
 
 Las dependencias del backend se encuentran en `backend/requirements.txt` y las del frontend en `frontend/package.json`.
 
@@ -177,6 +188,3 @@ Las instancias de entrada se encuentran en `graphs/` y el notebook académico se
 
 Los resultados de análisis se calculan bajo los criterios implementados en el proyecto. En particular, el análisis de flujo máximo se ejecuta desde cada fuente hacia el nodo más lejano identificado por el análisis de frescura de su sector.
 
-## Estado del despliegue
-
-AQUANET está preparado para ejecutarse localmente. La publicación de frontend y backend requiere configurar los orígenes CORS de producción, la URL pública de la API (`VITE_API_URL`) y el alojamiento de los archivos de las instancias. Estos pasos no se consideran realizados hasta probar la aplicación desplegada desde un navegador externo.
