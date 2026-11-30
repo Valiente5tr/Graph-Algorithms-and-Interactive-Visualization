@@ -17,3 +17,6 @@ frontend/dist/
 
 # Jupyter
 .ipynb_checkpoints/
+
+# salidas
+/outputs/
